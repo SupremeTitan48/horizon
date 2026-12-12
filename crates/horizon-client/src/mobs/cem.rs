@@ -698,12 +698,17 @@ fn vanilla_part(model: &str, part: &str) -> String {
         ("strider" | "strider_saddle", _) => part
             .strip_prefix("hair_")
             .map(|rest| format!("{rest}_bristle")),
-        ("horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse", "neck") => {
-            Some("head_parts".into())
-        }
-        ("horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse", "mouth") => {
-            Some("upper_mouth".into())
-        }
+        // The horses' armour models are the horse's own mesh and name their parts alike.
+        (
+            "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" | "horse_armor"
+            | "skeleton_horse_armor" | "zombie_horse_armor",
+            "neck",
+        ) => Some("head_parts".into()),
+        (
+            "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" | "horse_armor"
+            | "skeleton_horse_armor" | "zombie_horse_armor",
+            "mouth",
+        ) => Some("upper_mouth".into()),
         _ => None,
     };
     renamed.unwrap_or_else(|| part.to_owned())
@@ -1582,6 +1587,35 @@ mod tests {
         assert_eq!(poses.get("head")[0], 0.0);
     }
 
+    /// Fresh Animations' horse armour reads `neck.ty` to tell rearing from standing: in the
+    /// armour's file, as in the horse's, `neck` is the vanilla `head_parts`, at its pose.
+    #[test]
+    fn horse_armour_files_name_the_neck_like_the_horse() {
+        let file = r#"{"models": [{"part": "body", "attach": true,
+            "animations": [{"body.ty": "neck.ty", "body.tz": "mouth.tz"}]}]}"#;
+        let mut neck = plane("head_parts", vec![plane("upper_mouth", vec![])]);
+        neck.pose[1] = 4.0;
+        neck.children[0].pose[2] = -11.0;
+        let tree = plane("root", vec![plane("body", vec![]), neck]);
+        for (name, key) in [
+            ("horse_armor", "horse_armor#main"),
+            ("zombie_horse_armor", "undead_horse_armor#main"),
+            ("skeleton_horse_armor", "undead_horse_armor#main"),
+        ] {
+            let path = format!("optifine/cem/{name}.jem");
+            let models = models(name, &[(path.as_str(), file)], &[key], &tree);
+            let layer = models.layer(key).unwrap();
+            let mut poses = super::super::anim::Poses::new(&layer.model);
+            layer
+                .animation
+                .as_ref()
+                .unwrap()
+                .run_with(1, 1, |_| {}, &mut poses);
+            assert_eq!(poses.get("body")[1], 4.0, "{name} neck.ty");
+            assert_eq!(poses.get("body")[2], -11.0, "{name} mouth.tz");
+        }
+    }
+
     #[test]
     fn an_unknown_part_is_skipped_and_the_rest_applies() {
         let file =
@@ -1953,6 +1987,10 @@ mod tests {
             ("strider", "hair_left_top"),
             ("horse", "neck"),
             ("horse", "mouth"),
+            ("horse_armor", "neck"),
+            ("horse_armor", "mouth"),
+            ("zombie_horse_armor", "neck"),
+            ("skeleton_horse_armor", "mouth"),
         ] {
             let key = layer_key(model);
             let target = vanilla_part(model, part);

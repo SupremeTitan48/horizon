@@ -281,9 +281,8 @@ pub fn parse_jem(
         ));
     }
     if bake.unread {
-        out.warnings.push(format!(
-            "{path}: per-part sprites aren't drawn yet"
-        ));
+        out.warnings
+            .push(format!("{path}: per-part sprites aren't drawn yet"));
     }
     Ok(out)
 }

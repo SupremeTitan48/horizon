@@ -5086,7 +5086,14 @@ mod emissive_tests {
         std::fs::remove_dir_all(&root).unwrap();
         let data = data(&[]);
         *data.cem.write().unwrap() = Arc::new(cem);
-        let anchors = data.cem.read().unwrap().layer("fox#main").unwrap().anchors.clone();
+        let anchors = data
+            .cem
+            .read()
+            .unwrap()
+            .layer("fox#main")
+            .unwrap()
+            .anchors
+            .clone();
         let [x, y, z] = anchors
             .iter()
             .find(|(_, kind, _)| kind == "fox_item")

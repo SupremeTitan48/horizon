@@ -688,6 +688,10 @@ impl Game<'_> {
                     kind: self.target_type(t),
                     position: g.position,
                     sneaking: g.sneaking,
+                    in_water: g
+                        .motion
+                        .as_ref()
+                        .is_some_and(|m| m.fluids.was_touching_water),
                     input_sneak: g.input & 32 != 0,
                     team: self
                         .score
@@ -888,6 +892,7 @@ impl Game<'_> {
             swimming: p.pose == horizon_client::pose::Pose::Swimming,
             flying: p.flying,
             on_ground: p.ground.on_ground,
+            in_water: p.fluids.was_touching_water,
             equipment: eq,
             vehicle,
             effects: self
@@ -944,6 +949,7 @@ impl Game<'_> {
             position: [e.position.x, e.position.y, e.position.z],
             on_ground: e.on_ground,
             on_fire: e.fire_ticks > 0,
+            in_water: e.was_touching_water,
             ..Default::default()
         }
     }
@@ -1018,6 +1024,7 @@ impl Game<'_> {
             on_fire: m.fire_ticks > 0,
             baby: m.is_baby(),
             on_ground: m.on_ground,
+            in_water: m.fluids.in_water,
             equipment,
             // LivingEntity.getActiveEffectsMap supplies the active predicate instances.
             effects: m

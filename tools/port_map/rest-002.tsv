@@ -38,7 +38,7 @@ DistanceToPlayerPredicate.matches	port	crates/horizon-client/src/advancements.rs
 EntityEquipmentPredicate.captainPredicate	skip:data		datagen builder for the raid captain predicate (VanillaAdventureAdvancements)
 EntityEquipmentPredicate.matches	inline	crates/horizon-client/src/advancements.rs::entity	the equipment key: the seven slots
 EntityEquipmentPredicate.Builder.build	skip:java		builder
-EntityFlagsPredicate.matches	inline	crates/horizon-client/src/advancements.rs::entity	gap: minor: is_in_water and is_fall_flying are not read; vanilla advancements only use is_baby
+EntityFlagsPredicate.matches	inline	crates/horizon-client/src/advancements.rs::entity	gap: minor: is_fall_flying is not read; vanilla advancements only use is_baby
 EntityFlagsPredicate.Builder.build	skip:java		builder
 EntityLocationPredicate.matches	port	crates/horizon-client/src/advancements.rs::location	the location key of entity()
 EntityPartialComponentsPredicate.matches	missing		minor: the predicates key is accepted and ignored (entity() returns true); no vanilla advancement uses it

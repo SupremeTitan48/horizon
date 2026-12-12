@@ -432,6 +432,22 @@ fn passenger_predicate_needs_a_matching_passenger() {
     boat.passengers.push(entity("minecraft:goat"));
     assert!(super::entity(&want, &boat, &Flat, [0.0; 3]));
 }
+/// `EntityFlagsPredicate.isInWater` is `Entity.isInWater`: an entity out of
+/// water (feet in a snow layer, #20029) fails `is_in_water: true`.
+#[test]
+fn is_in_water_flag_follows_the_entity() {
+    let wet = serde_json::json!({"minecraft:flags": {"is_in_water": true}});
+    let dry = serde_json::json!({"minecraft:flags": {"is_in_water": false}});
+    let mut me = EntityView {
+        kind: "minecraft:player".into(),
+        ..Default::default()
+    };
+    assert!(!super::entity(&wet, &me, &Flat, [0.0; 3]));
+    assert!(super::entity(&dry, &me, &Flat, [0.0; 3]));
+    me.in_water = true;
+    assert!(super::entity(&wet, &me, &Flat, [0.0; 3]));
+    assert!(!super::entity(&dry, &me, &Flat, [0.0; 3]));
+}
 /// `EntityNbtPredicate.matches`: the entity's saved compound holds the
 /// pattern (`NbtUtils.compareNbt(…, true)`); without one it fails.
 #[test]

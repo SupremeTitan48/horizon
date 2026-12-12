@@ -776,6 +776,8 @@ pub struct EntityView {
     pub flying: bool,
     pub baby: bool,
     pub on_ground: bool,
+    /// `Entity.isInWater` (`wasTouchingWater`): touching a water fluid.
+    pub in_water: bool,
     /// mainhand, offhand, head, chest, legs, feet, body.
     pub equipment: [Option<ItemView>; 7],
     pub vehicle: Option<Box<EntityView>>,
@@ -1208,6 +1210,7 @@ pub fn entity(v: &Value, e: &EntityView, w: &dyn World, origin: [f64; 3]) -> boo
                     && f("is_flying", e.flying)
                     && f("is_baby", e.baby)
                     && f("is_on_ground", e.on_ground)
+                    && f("is_in_water", e.in_water)
             }
             "minecraft:equipment" => {
                 let slots = [

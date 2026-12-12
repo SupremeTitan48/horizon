@@ -632,19 +632,32 @@ pub fn settle_created_fullscreen(window: &winit::window::Window, fullscreen: boo
     }
 }
 
+/// Whether the window system can switch a monitor's video mode for exclusive fullscreen.
+/// Wayland has no mode switching: winit ignores `Fullscreen::Exclusive` there, and GLFW's
+/// Wayland `glfwSetWindowMonitor` makes the window fullscreen on that output whatever the mode.
+fn switches_video_modes(handle: Option<winit::raw_window_handle::RawWindowHandle>) -> bool {
+    !matches!(
+        handle,
+        Some(winit::raw_window_handle::RawWindowHandle::Wayland(_))
+    )
+}
+
 /// `Window.applyFullscreen`: the fullscreen the window asks for. Exclusive fullscreen takes
 /// `Monitor.getPreferredVideoMode` (the preferred mode if the monitor has it, else the desktop
-/// mode); a monitor with no usable mode falls back to borderless, as vanilla does.
+/// mode); a monitor with no usable mode falls back to borderless, as vanilla does, and so does
+/// a window system with no mode switching (Wayland, where an exclusive request does nothing).
 pub fn fullscreen_request(
     window: &winit::window::Window,
     exclusive: bool,
     preferred: Option<&VideoMode>,
 ) -> winit::window::Fullscreen {
+    use winit::raw_window_handle::HasWindowHandle;
     use winit::window::Fullscreen;
     let monitor = window
         .current_monitor()
         .or_else(|| window.primary_monitor());
-    if !exclusive {
+    let handle = window.window_handle().ok().map(|h| h.as_raw());
+    if !exclusive || !switches_video_modes(handle) {
         return Fullscreen::Borderless(monitor);
     }
     let Some(monitor) = monitor else {
@@ -882,6 +895,25 @@ mod tests {
         // A compositor that refuses leaves the option where the player put it.
         assert_eq!(f.request(false), Some(false));
         assert_eq!(f.request(false), None);
+    }
+
+    #[test]
+    fn exclusive_fullscreen_is_borderless_where_modes_cannot_switch() {
+        use winit::raw_window_handle::{
+            RawWindowHandle, WaylandWindowHandle, Win32WindowHandle, XlibWindowHandle,
+        };
+        let surface = std::ptr::NonNull::<u8>::dangling().cast();
+        // Wayland (#22192): winit drops an exclusive request, so F11 never re-entered fullscreen.
+        assert!(!switches_video_modes(Some(RawWindowHandle::Wayland(
+            WaylandWindowHandle::new(surface)
+        ))));
+        assert!(switches_video_modes(Some(RawWindowHandle::Xlib(
+            XlibWindowHandle::new(1)
+        ))));
+        let hwnd = std::num::NonZeroIsize::new(1).unwrap();
+        assert!(switches_video_modes(Some(RawWindowHandle::Win32(
+            Win32WindowHandle::new(hwnd)
+        ))));
     }
 
     struct Virtual {

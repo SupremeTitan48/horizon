@@ -471,6 +471,13 @@ const LAYERS: &[(&str, &str)] = &[
     ("puffer_fish_small", "pufferfish_small#main"),
     ("skeleton_horse_armor", "undead_horse_armor#main"),
     ("zombie_horse_armor", "undead_horse_armor#main"),
+    // The saddles 26.3 draws on a layer of the horse's model (`ModelLayers.HORSE_SADDLE`).
+    ("horse_saddle", "horse#saddle"),
+    ("donkey_saddle", "donkey#saddle"),
+    ("mule_saddle", "mule#saddle"),
+    ("skeleton_horse_saddle", "skeleton_horse#saddle"),
+    ("zombie_horse_saddle", "zombie_horse#saddle"),
+    ("camel_saddle", "camel#saddle"),
 ];
 
 /// The layers a CEM model name reshapes: one, or an armour model's several.
@@ -555,7 +562,8 @@ fn baby_names(name: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// The models built on the horse's mesh, whose `neck` and `mouth` are 26.3's `head_parts` and
-/// `upper_mouth`: the horses and their armour (EMF's `EMFModelMappings` maps them alike).
+/// `upper_mouth`: the horses, their armour and their saddles (EMF's `EMFModelMappings` maps them
+/// alike).
 const HORSE_MODELS: &[&str] = &[
     "horse",
     "donkey",
@@ -565,6 +573,11 @@ const HORSE_MODELS: &[&str] = &[
     "horse_armor",
     "skeleton_horse_armor",
     "zombie_horse_armor",
+    "horse_saddle",
+    "donkey_saddle",
+    "mule_saddle",
+    "skeleton_horse_saddle",
+    "zombie_horse_saddle",
 ];
 
 /// The vanilla part an OptiFine part name of model `model` means. Names OptiFine kept from
@@ -1594,7 +1607,7 @@ mod tests {
     /// Fresh Animations' horse armour reads `neck.ty` to tell rearing from standing: in the
     /// armour's file, as in the horse's, `neck` is the vanilla `head_parts`, at its pose.
     #[test]
-    fn horse_armour_files_name_the_neck_like_the_horse() {
+    fn horse_armour_and_saddle_files_name_the_neck_like_the_horse() {
         let file = r#"{"models": [{"part": "body", "attach": true,
             "animations": [{"body.ty": "neck.ty", "body.tz": "mouth.tz"}]}]}"#;
         let mut neck = plane("head_parts", vec![plane("upper_mouth", vec![])]);
@@ -1605,6 +1618,9 @@ mod tests {
             ("horse_armor", "horse_armor#main"),
             ("zombie_horse_armor", "undead_horse_armor#main"),
             ("skeleton_horse_armor", "undead_horse_armor#main"),
+            ("horse_saddle", "horse#saddle"),
+            ("donkey_saddle", "donkey#saddle"),
+            ("zombie_horse_saddle", "zombie_horse#saddle"),
         ] {
             let path = format!("optifine/cem/{name}.jem");
             let models = models(name, &[(path.as_str(), file)], &[key], &tree);

@@ -2346,6 +2346,11 @@ pub fn drawn_textures_picking(
             names.push(texture.to_owned());
         }
         names.push(vanilla);
+        // A bone's own texture picks its variant too (ETF's texture overrides: FA Details'
+        // dyed wool).
+        if let Some(custom) = custom {
+            names.extend(custom.part_textures.iter().map(|(_, t)| t.clone()));
+        }
     }
     let cem = data
         .cem
@@ -2439,12 +2444,12 @@ fn pose_layer(
 /// the layer's texture.
 fn part_textures<'a>(
     custom: Option<&'a super::cem::CemLayer>,
-    atlas: Atlas<'_>,
+    uv: &dyn Fn(&str) -> Option<[f32; 4]>,
 ) -> Vec<(&'a str, &'a str, [f32; 4])> {
     custom.map_or(Vec::new(), |c| {
         c.part_textures
             .iter()
-            .filter_map(|(bone, texture)| Some((bone.as_str(), texture.as_str(), atlas(texture)?)))
+            .filter_map(|(bone, texture)| Some((bone.as_str(), texture.as_str(), uv(texture)?)))
             .collect()
     })
 }
@@ -2774,7 +2779,9 @@ fn render_visible_with_packs(
     }
     // A `.jem`'s bones with a texture of their own (Fresh Animations Details' sheep wool) draw
     // in it, after the rest of the body in the body's.
-    let body_textured = part_textures(custom_body, atlas);
+    // The variant the mob wears for each (`sprite`), else the texture itself.
+    let part_uv = |t: &str| sprite(t).map(|(_, uv)| uv).or_else(|| atlas(t));
+    let body_textured = part_textures(custom_body, &part_uv);
     let mut body_split = Option::<anim::PooledPoses>::None;
     let body_main: &Poses = if body_textured.is_empty() {
         body_poses
@@ -2970,7 +2977,7 @@ fn render_visible_with_packs(
         // The `.jem`'s bones with a texture of their own draw in it on the layer the file is
         // for, and not at all on an overlay that keeps its own texture over the model (EMF
         // leaves them out of the layers drawn over the main model).
-        let textured = part_textures(custom, atlas);
+        let textured = part_textures(custom, &part_uv);
         let mut split = Option::<anim::PooledPoses>::None;
         let main_poses: &Poses = if textured.is_empty() {
             active_poses

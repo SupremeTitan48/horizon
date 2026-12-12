@@ -1659,6 +1659,18 @@ mod tests {
         custom: bool,
         worn: &super::super::render::WornArmor,
     ) -> Vec<usize> {
+        sprite_counts_with(mob, models, sprites, custom, worn, Default::default())
+    }
+    /// [`sprite_counts_worn`] with the packs' random textures `random`, after
+    /// `random_textures::choose` picks the mob's variants from them.
+    fn sprite_counts_with(
+        mob: &super::super::Mob,
+        models: &Arc<CemModels>,
+        sprites: &[&str],
+        custom: bool,
+        worn: &super::super::render::WornArmor,
+        random: horizon_optifine::random_textures::RandomTextures,
+    ) -> Vec<usize> {
         let data = super::super::MobData {
             states: Vec::new(),
             placements: Default::default(),
@@ -1668,7 +1680,7 @@ mod tests {
             entity_tags: Default::default(),
             villager_hats: Default::default(),
             cem: std::sync::RwLock::new(models.clone()),
-            random_textures: Default::default(),
+            random_textures: std::sync::RwLock::new(random),
             emissive: Default::default(),
             blinks: Default::default(),
             pois: Default::default(),
@@ -1682,6 +1694,24 @@ mod tests {
             let lo = i as f32 * 0.2;
             (custom || i != 0).then_some([lo, lo, lo + 0.1, lo + 0.1])
         };
+        let mut mob = mob.clone();
+        super::super::random_textures::choose(
+            &mut mob,
+            &data.random_textures.read().unwrap(),
+            &data,
+            worn,
+            Some(super::super::random_textures::Seen {
+                biome: Some("minecraft:plains".into()),
+                y: 64,
+                blocks: Vec::new(),
+                moon_phase: 0,
+                day_time: 1000,
+                weather: horizon_optifine::random::Weather::Clear,
+            }),
+            0,
+            &|_| None,
+        );
+        let mob = &mob;
         let mut vertices = Vec::new();
         super::super::render::render_with(
             mob,
@@ -1705,6 +1735,68 @@ mod tests {
             counts[i] += 1;
         }
         counts
+    }
+
+    /// A bone's own texture wears the mob's random variant of it, as ETF's texture overrides
+    /// do: Fresh Animations Details' wool on a red sheep is `sheep_wool.properties`' red skin.
+    /// The sheep is sheared, so no wool layer asks for the variant: only the bone does.
+    #[test]
+    fn a_bone_texture_wears_the_mobs_random_variant() {
+        use super::super::{Anim, Mob, Species};
+        let tree = Part {
+            name: "root".into(),
+            pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            polygons: Vec::new(),
+            children: vec![plane("body", vec![])],
+        };
+        let file = format!(
+            r#"{{"models": [{{"part": "body", "attach": true, "submodels": [
+                {{"id": "wool", "texture": "textures/entity/sheep/sheep_wool.png", {BOX}}}]}}]}}"#
+        );
+        let cem = Arc::new(models(
+            "part-texture-variant",
+            &[("optifine/cem/sheep.jem", file.as_str())],
+            &["sheep#main"],
+            &tree,
+        ));
+        let root = pack(
+            "part-texture-variant-random",
+            &[
+                (
+                    "optifine/random/entity/sheep/sheep_wool.properties",
+                    "skins.1=2\ncolors.1=red\n",
+                ),
+                ("optifine/random/entity/sheep/sheep_wool2.png", ""),
+            ],
+        );
+        let random = horizon_optifine::random_textures::RandomTextures::scan(
+            &ResourceSource::directory(root.clone()),
+        );
+        fs::remove_dir_all(&root).unwrap();
+        let texture = "entity/sheep/sheep";
+        let mut mob = Mob::new(
+            1,
+            mob_kind(
+                "minecraft:sheep",
+                Species::Sheep,
+                Anim::Sheep,
+                texture,
+                &["sheep#main"],
+                &tree,
+            ),
+            horizon_core::geometry::Vec3::ZERO,
+            0.0,
+        );
+        mob.extra.color = 14;
+        mob.extra.sheared = true;
+        let sprites = [
+            "minecraft:optifine/random/entity/sheep/sheep_wool2",
+            "entity/sheep/sheep_wool",
+            texture,
+        ];
+        let counts = sprite_counts_with(&mob, &cem, &sprites, true, &Default::default(), random);
+        // The wool box in the red variant; the vanilla body face in the sheep's skin.
+        assert_eq!(counts, [24, 0, 4]);
     }
 
     /// A spider whose `.jem` replaces its body: the body draws with the `.jem`'s texture, the

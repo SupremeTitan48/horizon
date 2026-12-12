@@ -554,6 +554,19 @@ fn baby_names(name: &str) -> impl Iterator<Item = String> + '_ {
     cuts.map(move |i| format!("{}_baby{}", &name[..i], &name[i..]))
 }
 
+/// The models built on the horse's mesh, whose `neck` and `mouth` are 26.3's `head_parts` and
+/// `upper_mouth`: the horses and their armour (EMF's `EMFModelMappings` maps them alike).
+const HORSE_MODELS: &[&str] = &[
+    "horse",
+    "donkey",
+    "mule",
+    "skeleton_horse",
+    "zombie_horse",
+    "horse_armor",
+    "skeleton_horse_armor",
+    "zombie_horse_armor",
+];
+
 /// The vanilla part an OptiFine part name of model `model` means. Names OptiFine kept from
 /// the game's own code map to themselves.
 fn vanilla_part(model: &str, part: &str) -> String {
@@ -698,17 +711,8 @@ fn vanilla_part(model: &str, part: &str) -> String {
         ("strider" | "strider_saddle", _) => part
             .strip_prefix("hair_")
             .map(|rest| format!("{rest}_bristle")),
-        // The horses' armour models are the horse's own mesh and name their parts alike.
-        (
-            "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" | "horse_armor"
-            | "skeleton_horse_armor" | "zombie_horse_armor",
-            "neck",
-        ) => Some("head_parts".into()),
-        (
-            "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" | "horse_armor"
-            | "skeleton_horse_armor" | "zombie_horse_armor",
-            "mouth",
-        ) => Some("upper_mouth".into()),
+        (model, "neck") if HORSE_MODELS.contains(&model) => Some("head_parts".into()),
+        (model, "mouth") if HORSE_MODELS.contains(&model) => Some("upper_mouth".into()),
         _ => None,
     };
     renamed.unwrap_or_else(|| part.to_owned())

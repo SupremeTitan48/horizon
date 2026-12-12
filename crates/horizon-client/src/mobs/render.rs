@@ -2434,6 +2434,52 @@ fn pose_layer(
         animation.run(m, s, poses);
     }
 }
+/// The bones of `custom` that name a texture of their own the atlas has, with that texture's
+/// name and sprite. The rest of the model, and a bone whose texture the atlas lacks, draw with
+/// the layer's texture.
+fn part_textures<'a>(
+    custom: Option<&'a super::cem::CemLayer>,
+    atlas: Atlas<'_>,
+) -> Vec<(&'a str, &'a str, [f32; 4])> {
+    custom.map_or(Vec::new(), |c| {
+        c.part_textures
+            .iter()
+            .filter_map(|(bone, texture)| Some((bone.as_str(), texture.as_str(), atlas(texture)?)))
+            .collect()
+    })
+}
+/// `from`, with the boxes skipped of every bone of `model` but those painted by `only` — a
+/// bone of `textured` (and the bones below it up to one of `textured` again), or with `None`
+/// the bones the layer's own texture paints.
+fn only_painted_by(
+    model: &Part,
+    textured: &[(&str, &str, [f32; 4])],
+    only: Option<&str>,
+    from: &Poses,
+    out: &mut Poses,
+) {
+    fn walk<'a>(
+        part: &'a Part,
+        painter: Option<&'a str>,
+        textured: &[(&'a str, &str, [f32; 4])],
+        only: Option<&str>,
+        out: &mut Poses,
+    ) {
+        let painter = textured
+            .iter()
+            .find(|(bone, _, _)| *bone == part.name)
+            .map(|(bone, _, _)| *bone)
+            .or(painter);
+        if painter != only && !part.polygons.is_empty() {
+            out.skip_draw(&part.name);
+        }
+        for child in &part.children {
+            walk(child, painter, textured, only, out);
+        }
+    }
+    out.copy_from(from);
+    walk(model, None, textured, only, out);
+}
 /// Whether `layers[i]` is the layer its model's `.jem` was made for, so the `.jem`'s texture
 /// paints it: the first drawn with that model (`sheep#wool`, a wolf's armour). Later layers
 /// on the same model are overlays (the armour's cracks), like those on the body's model
@@ -2726,6 +2772,17 @@ fn render_visible_with_packs(
     {
         *parts = posed_parts(body_poses);
     }
+    // A `.jem`'s bones with a texture of their own (Fresh Animations Details' sheep wool) draw
+    // in it, after the rest of the body in the body's.
+    let body_textured = part_textures(custom_body, atlas);
+    let mut body_split = Option::<anim::PooledPoses>::None;
+    let body_main: &Poses = if body_textured.is_empty() {
+        body_poses
+    } else {
+        let split = body_split.get_or_insert_with(Poses::pooled);
+        only_painted_by(model, &body_textured, None, body_poses, split);
+        &*split
+    };
     let draw_body = |out: &mut Vec<Vertex>, skin: &mut Option<&mut super::skin::Skin>| {
         // A player or mannequin whose skin has no atlas sprite (an evicted or
         // never stored download) draws with its default skin, not invisibly.
@@ -2744,7 +2801,7 @@ fn render_visible_with_packs(
                 skin,
                 model,
                 base,
-                body_poses,
+                body_main,
                 uv,
                 0.0,
                 tint,
@@ -2757,7 +2814,7 @@ fn render_visible_with_packs(
                     skin,
                     model,
                     base,
-                    body_poses,
+                    body_main,
                     glow,
                     0.0,
                     tint,
@@ -2765,6 +2822,38 @@ fn render_visible_with_packs(
                     0,
                     out,
                 );
+            }
+            if !body_textured.is_empty() {
+                let mut painted = Poses::pooled();
+                for &(bone, name, uv) in &body_textured {
+                    only_painted_by(model, &body_textured, Some(bone), body_poses, &mut painted);
+                    put(
+                        skin,
+                        model,
+                        base,
+                        &painted,
+                        uv,
+                        0.0,
+                        tint,
+                        light,
+                        body_overlay(m, alpha),
+                        out,
+                    );
+                    if let Some(glow) = emissive_uv(name) {
+                        put(
+                            skin,
+                            model,
+                            base,
+                            &painted,
+                            glow,
+                            0.0,
+                            tint,
+                            FULL_BRIGHT,
+                            0,
+                            out,
+                        );
+                    }
+                }
             }
             // A body below full alpha (`forceTransparent`'s 654311423) blends too.
             if translucent_body(m) || tint >> 24 != 0xFF {
@@ -2811,11 +2900,8 @@ fn render_visible_with_packs(
             };
         // `layer.texture` stays the vanilla name (the villager hats below look for its
         // `/type/` folder).
-        let texture = cem_texture(
-            custom.filter(|_| paints_with_jem(&all_layers, i, body_keys)),
-            &layer.texture,
-            atlas,
-        );
+        let paints = paints_with_jem(&all_layers, i, body_keys);
+        let texture = cem_texture(custom.filter(|_| paints), &layer.texture, atlas);
         let Some((drawn, uv)) = sprite(texture).or_else(|| Some((texture, atlas(texture)?))) else {
             continue;
         };
@@ -2881,13 +2967,25 @@ fn render_visible_with_packs(
             }
             None => (layer.color, overlay),
         };
+        // The `.jem`'s bones with a texture of their own draw in it on the layer the file is
+        // for, and not at all on an overlay that keeps its own texture over the model (EMF
+        // leaves them out of the layers drawn over the main model).
+        let textured = part_textures(custom, atlas);
+        let mut split = Option::<anim::PooledPoses>::None;
+        let main_poses: &Poses = if textured.is_empty() {
+            active_poses
+        } else {
+            let sp = split.get_or_insert_with(Poses::pooled);
+            only_painted_by(part, &textured, None, active_poses, sp);
+            &*sp
+        };
         let start = out.len();
         let first_job = skin.as_deref().map(|skin| skin.frame.jobs.len());
         put(
             &mut skin,
             part,
             base,
-            active_poses,
+            main_poses,
             uv,
             layer.scroll,
             color,
@@ -2900,7 +2998,7 @@ fn render_visible_with_packs(
                 &mut skin,
                 part,
                 base,
-                active_poses,
+                main_poses,
                 glow,
                 layer.scroll,
                 color,
@@ -2908,6 +3006,38 @@ fn render_visible_with_packs(
                 0,
                 out,
             );
+        }
+        if paints && !textured.is_empty() {
+            let mut painted = Poses::pooled();
+            for &(bone, name, bone_uv) in &textured {
+                only_painted_by(part, &textured, Some(bone), active_poses, &mut painted);
+                put(
+                    &mut skin,
+                    part,
+                    base,
+                    &painted,
+                    bone_uv,
+                    layer.scroll,
+                    color,
+                    light,
+                    overlay,
+                    out,
+                );
+                if let Some(glow) = emissive_uv(name) {
+                    put(
+                        &mut skin,
+                        part,
+                        base,
+                        &painted,
+                        glow,
+                        layer.scroll,
+                        color,
+                        FULL_BRIGHT,
+                        0,
+                        out,
+                    );
+                }
+            }
         }
         if translucent_layer(m, layer) {
             mark_oit(&mut out[start..]);

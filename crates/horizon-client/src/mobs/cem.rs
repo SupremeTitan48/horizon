@@ -57,6 +57,10 @@ pub struct CemLayer {
     /// The `attachments` the pack's bones declare, by the bone's `cem#<n>` name: the item
     /// anchors a renderer looks up (`right_handheld_item`, `left_handheld_item`, `fox_item`).
     pub anchors: Vec<(String, String, [f32; 3])>,
+    /// The bones that name a `texture` of their own, by their `cem#<n>` name, with the
+    /// atlas name of that texture: each draws it, and so do the bones below it up to one
+    /// naming another (EMF's `textureOverride`).
+    pub part_textures: Vec<(String, String)>,
     /// The packs' pre-1.21.5 textures this layer paints with, by the vanilla texture they
     /// stand for without its climate ([`legacy_stem`]): `entity/cow/mooshroom_red`
     /// is drawn as `entity/cow/red_mooshroom`.
@@ -718,6 +722,7 @@ impl CemLayer {
         let mut count = 0;
         let mut ids = HashMap::new();
         let mut anchors = Vec::new();
+        let mut part_textures = Vec::new();
         // The vanilla nodes this file names, resolved before any is replaced: what a
         // replaced node's own children are measured against (an entry can name a part below
         // one an earlier entry replaced). The same resolution an entry's own target takes,
@@ -744,7 +749,13 @@ impl CemLayer {
             } else {
                 p.part.clone()
             };
-            let bone = part(&p.bone, &mut count, &mut ids, &mut anchors);
+            let bone = part(
+                &p.bone,
+                &mut count,
+                &mut ids,
+                &mut anchors,
+                &mut part_textures,
+            );
             let Some(node) = find_mut(&mut out, &target) else {
                 log::warn!("Horizon: custom entity model {name}: no part {}", p.part);
                 continue;
@@ -774,6 +785,7 @@ impl CemLayer {
             animation,
             texture: jem.texture.as_deref().and_then(atlas_name),
             anchors,
+            part_textures,
             legacy: Vec::new(),
             variants: Variants::default(),
         }
@@ -885,6 +897,7 @@ impl Legacy {
                     animation: None,
                     texture: None,
                     anchors: Vec::new(),
+                    part_textures: Vec::new(),
                     legacy: Vec::new(),
                     variants: Variants::default(),
                 },
@@ -963,11 +976,15 @@ fn part(
     count: &mut usize,
     ids: &mut HashMap<String, String>,
     anchors: &mut Vec<(String, String, [f32; 3])>,
+    textures: &mut Vec<(String, String)>,
 ) -> Part {
     let name = format!("cem#{count}");
     *count += 1;
     if let Some(id) = &bone.id {
         ids.insert(name.clone(), id.clone());
+    }
+    if let Some(texture) = bone.texture.as_deref().and_then(atlas_name) {
+        textures.push((name.clone(), texture));
     }
     for (kind, at) in &bone.attachments {
         anchors.push((name.clone(), kind.clone(), *at));
@@ -990,7 +1007,7 @@ fn part(
         children: bone
             .children
             .iter()
-            .map(|c| part(c, count, ids, anchors))
+            .map(|c| part(c, count, ids, anchors, textures))
             .collect(),
     }
 }
@@ -1767,6 +1784,75 @@ mod tests {
         // The wool's custom box in the `.jem`'s texture; the vanilla body's one face.
         assert_eq!(sprite_counts(&mob, &cem, &sprites, true), [24, 0, 4]);
         assert_eq!(sprite_counts(&mob, &cem, &sprites, false), [0, 24, 4]);
+    }
+
+    /// Fresh Animations Details draws a sheep's wool inside `sheep.jem`: bones with a `texture`
+    /// of their own. Each such bone and the bones below it draw in that texture, the rest of the
+    /// body in the body's; a bone whose texture the atlas lacks keeps the body's. Spider eyes,
+    /// an overlay on the body's model, leave those bones out.
+    #[test]
+    fn a_bone_with_its_own_texture_draws_in_it() {
+        use super::super::{Anim, Mob, Species};
+        let tree = || Part {
+            name: "root".into(),
+            pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            polygons: Vec::new(),
+            children: vec![plane("body", vec![])],
+        };
+        // The body's own box, the wool with a child that inherits its texture, and a horn
+        // whose texture the atlas lacks.
+        let file = format!(
+            r#"{{"models": [{{"part": "body", "attach": true, {BOX}, "submodels": [
+                {{"id": "wool", "texture": "textures/entity/sheep/sheep_wool.png", {BOX},
+                  "submodels": [{{"id": "fringe", {BOX}}}]}},
+                {{"id": "horn", "texture": "textures/entity/sheep/missing.png", {BOX}}}]}}]}}"#
+        );
+        for (species, id, anim, texture, layers, file_name) in [
+            (
+                Species::Sheep,
+                "minecraft:sheep",
+                Anim::Sheep,
+                "entity/sheep/sheep",
+                &["sheep#main"][..],
+                "sheep",
+            ),
+            (
+                Species::Spider,
+                "minecraft:spider",
+                Anim::Spider,
+                "entity/spider/spider",
+                &["spider#main"][..],
+                "spider",
+            ),
+        ] {
+            let path = format!("optifine/cem/{file_name}.jem");
+            let cem = Arc::new(models(
+                &format!("part-texture-{file_name}"),
+                &[(path.as_str(), file.as_str())],
+                layers,
+                &tree(),
+            ));
+            let mob = Mob::new(
+                1,
+                mob_kind(id, species, anim, texture, layers, &tree()),
+                horizon_core::geometry::Vec3::ZERO,
+                0.0,
+            );
+            let sprites = [
+                "entity/sheep/sheep_wool",
+                texture,
+                "entity/spider/spider_eyes",
+            ];
+            let counts = sprite_counts(&mob, &cem, &sprites, true);
+            // 24 corners a box. The vanilla body face is replaced by nothing: attached.
+            match species {
+                // Wool and fringe in the wool's texture; the body's box, the horn and the
+                // vanilla body face in the body's.
+                Species::Sheep => assert_eq!(counts, [48, 24 * 2 + 4, 0]),
+                // The same body; the eyes over its model without the wool and fringe.
+                _ => assert_eq!(counts, [48, 24 * 2 + 4, 24 * 2 + 4]),
+            }
+        }
     }
 
     /// A wolf armour `.jem`'s texture paints the armour, the first layer on its model, and

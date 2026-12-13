@@ -61,6 +61,10 @@ pub struct CemLayer {
     /// atlas name of that texture: each draws it, and so do the bones below it up to one
     /// naming another (EMF's `textureOverride`).
     pub part_textures: Vec<(String, String)>,
+    /// Whether this is another layer's `.jem` taken for its geometry only (the cat's collar
+    /// from `cat`): an overlay on that model, which keeps the layer's own texture and leaves
+    /// the bones with a texture of their own out.
+    pub borrowed: bool,
     /// The packs' pre-1.21.5 textures this layer paints with, by the vanilla texture they
     /// stand for without its climate ([`legacy_stem`]): `entity/cow/mooshroom_red`
     /// is drawn as `entity/cow/red_mooshroom`.
@@ -187,8 +191,10 @@ impl CemModels {
                 .any(|k| layer_suffix(k) == layer_suffix(&key))
             {
                 layer.texture = None;
+                layer.borrowed = true;
                 for (_, variant) in &mut layer.variants.layers {
                     variant.texture = None;
+                    variant.borrowed = true;
                 }
             } else if key == layer_key(name) {
                 own.insert(key.clone(), (name, path));
@@ -786,6 +792,7 @@ impl CemLayer {
             texture: jem.texture.as_deref().and_then(atlas_name),
             anchors,
             part_textures,
+            borrowed: false,
             legacy: Vec::new(),
             variants: Variants::default(),
         }
@@ -898,6 +905,7 @@ impl Legacy {
                     texture: None,
                     anchors: Vec::new(),
                     part_textures: Vec::new(),
+                    borrowed: false,
                     legacy: Vec::new(),
                     variants: Variants::default(),
                 },
@@ -1659,10 +1667,19 @@ mod tests {
         custom: bool,
         worn: &super::super::render::WornArmor,
     ) -> Vec<usize> {
-        sprite_counts_with(mob, models, sprites, custom, worn, Default::default())
+        sprite_counts_with(
+            mob,
+            models,
+            sprites,
+            custom,
+            worn,
+            Default::default(),
+            Default::default(),
+        )
     }
     /// [`sprite_counts_worn`] with the packs' random textures `random`, after
-    /// `random_textures::choose` picks the mob's variants from them.
+    /// `random_textures::choose` picks the mob's variants from them, and emissive overlays
+    /// `emissive`.
     fn sprite_counts_with(
         mob: &super::super::Mob,
         models: &Arc<CemModels>,
@@ -1670,6 +1687,7 @@ mod tests {
         custom: bool,
         worn: &super::super::render::WornArmor,
         random: horizon_optifine::random_textures::RandomTextures,
+        emissive: horizon_optifine::emissive::Emissive,
     ) -> Vec<usize> {
         let data = super::super::MobData {
             states: Vec::new(),
@@ -1681,7 +1699,7 @@ mod tests {
             villager_hats: Default::default(),
             cem: std::sync::RwLock::new(models.clone()),
             random_textures: std::sync::RwLock::new(random),
-            emissive: Default::default(),
+            emissive: std::sync::RwLock::new(Arc::new(emissive)),
             blinks: Default::default(),
             pois: Default::default(),
             species_placements: Default::default(),
@@ -1739,7 +1757,8 @@ mod tests {
 
     /// A bone's own texture wears the mob's random variant of it, as ETF's texture overrides
     /// do: Fresh Animations Details' wool on a red sheep is `sheep_wool.properties`' red skin.
-    /// The sheep is sheared, so no wool layer asks for the variant: only the bone does.
+    /// The sheep is sheared, so no wool layer asks for the variant: only the bone does. The
+    /// variant's own emissive overlay glows over it.
     #[test]
     fn a_bone_texture_wears_the_mobs_random_variant() {
         use super::super::{Anim, Mob, Species};
@@ -1767,11 +1786,12 @@ mod tests {
                     "skins.1=2\ncolors.1=red\n",
                 ),
                 ("optifine/random/entity/sheep/sheep_wool2.png", ""),
+                ("optifine/random/entity/sheep/sheep_wool2_e.png", ""),
             ],
         );
-        let random = horizon_optifine::random_textures::RandomTextures::scan(
-            &ResourceSource::directory(root.clone()),
-        );
+        let source = ResourceSource::directory(root.clone());
+        let random = horizon_optifine::random_textures::RandomTextures::scan(&source);
+        let emissive = horizon_optifine::emissive::Emissive::scan(&source, &random);
         fs::remove_dir_all(&root).unwrap();
         let texture = "entity/sheep/sheep";
         let mut mob = Mob::new(
@@ -1793,10 +1813,20 @@ mod tests {
             "minecraft:optifine/random/entity/sheep/sheep_wool2",
             "entity/sheep/sheep_wool",
             texture,
+            "minecraft:optifine/random/entity/sheep/sheep_wool2_e",
         ];
-        let counts = sprite_counts_with(&mob, &cem, &sprites, true, &Default::default(), random);
-        // The wool box in the red variant; the vanilla body face in the sheep's skin.
-        assert_eq!(counts, [24, 0, 4]);
+        let counts = sprite_counts_with(
+            &mob,
+            &cem,
+            &sprites,
+            true,
+            &Default::default(),
+            random,
+            emissive,
+        );
+        // The wool box in the red variant and its glow; the vanilla body face in the sheep's
+        // skin.
+        assert_eq!(counts, [24, 0, 4, 24]);
     }
 
     /// A spider whose `.jem` replaces its body: the body draws with the `.jem`'s texture, the
@@ -1880,8 +1910,9 @@ mod tests {
 
     /// Fresh Animations Details draws a sheep's wool inside `sheep.jem`: bones with a `texture`
     /// of their own. Each such bone and the bones below it draw in that texture, the rest of the
-    /// body in the body's; a bone whose texture the atlas lacks keeps the body's. Spider eyes,
-    /// an overlay on the body's model, leave those bones out.
+    /// body in the body's; a bone whose texture the atlas lacks draws in the body's, even below
+    /// a textured one. Spider eyes, an overlay on the body's model, leave the textured bones
+    /// out, and so does a tame cat's collar, which borrows `cat.jem` for its geometry.
     #[test]
     fn a_bone_with_its_own_texture_draws_in_it() {
         use super::super::{Anim, Mob, Species};
@@ -1891,15 +1922,16 @@ mod tests {
             polygons: Vec::new(),
             children: vec![plane("body", vec![])],
         };
-        // The body's own box, the wool with a child that inherits its texture, and a horn
-        // whose texture the atlas lacks.
+        // The body's own box, the wool with a child that inherits its texture and one whose
+        // texture the atlas lacks, and a horn whose texture the atlas lacks.
         let file = format!(
             r#"{{"models": [{{"part": "body", "attach": true, {BOX}, "submodels": [
                 {{"id": "wool", "texture": "textures/entity/sheep/sheep_wool.png", {BOX},
-                  "submodels": [{{"id": "fringe", {BOX}}}]}},
+                  "submodels": [{{"id": "fringe", {BOX}}},
+                    {{"id": "tuft", "texture": "textures/entity/sheep/gone.png", {BOX}}}]}},
                 {{"id": "horn", "texture": "textures/entity/sheep/missing.png", {BOX}}}]}}]}}"#
         );
-        for (species, id, anim, texture, layers, file_name) in [
+        for (species, id, anim, texture, layers, file_name, overlay) in [
             (
                 Species::Sheep,
                 "minecraft:sheep",
@@ -1907,6 +1939,7 @@ mod tests {
                 "entity/sheep/sheep",
                 &["sheep#main"][..],
                 "sheep",
+                "entity/spider/spider_eyes",
             ),
             (
                 Species::Spider,
@@ -1915,6 +1948,16 @@ mod tests {
                 "entity/spider/spider",
                 &["spider#main"][..],
                 "spider",
+                "entity/spider/spider_eyes",
+            ),
+            (
+                Species::Cat,
+                "minecraft:cat",
+                Anim::Feline,
+                "entity/cat/cat_tabby",
+                &["cat#main", "cat#collar"][..],
+                "cat",
+                "entity/cat/cat_collar",
             ),
         ] {
             let path = format!("optifine/cem/{file_name}.jem");
@@ -1924,25 +1967,25 @@ mod tests {
                 layers,
                 &tree(),
             ));
-            let mob = Mob::new(
+            let mut mob = Mob::new(
                 1,
                 mob_kind(id, species, anim, texture, layers, &tree()),
                 horizon_core::geometry::Vec3::ZERO,
                 0.0,
             );
-            let sprites = [
-                "entity/sheep/sheep_wool",
-                texture,
-                "entity/spider/spider_eyes",
-            ];
+            mob.extra.tame = true;
+            let sprites = ["entity/sheep/sheep_wool", texture, overlay];
             let counts = sprite_counts(&mob, &cem, &sprites, true);
             // 24 corners a box. The vanilla body face is replaced by nothing: attached.
             match species {
-                // Wool and fringe in the wool's texture; the body's box, the horn and the
-                // vanilla body face in the body's.
-                Species::Sheep => assert_eq!(counts, [48, 24 * 2 + 4, 0]),
+                // Wool and fringe in the wool's texture; the body's box, the tuft, the horn
+                // and the vanilla body face in the body's.
+                Species::Sheep => assert_eq!(counts, [48, 24 * 3 + 4, 0]),
                 // The same body; the eyes over its model without the wool and fringe.
-                _ => assert_eq!(counts, [48, 24 * 2 + 4, 24 * 2 + 4]),
+                Species::Spider => assert_eq!(counts, [48, 24 * 3 + 4, 24 * 3 + 4]),
+                // The collar, on `cat.jem`'s geometry, leaves them out too: nothing in the
+                // wool's texture comes from it. (This bare cat draws its collar only.)
+                _ => assert_eq!((counts[0], counts[2]), (0, 24 * 3 + 4)),
             }
         }
     }

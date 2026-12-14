@@ -2340,6 +2340,7 @@ fn recreating_a_world_with_experiments_asks_before_creating_it() {
             "Data",
             Tag::compound([
                 ("LevelName", Tag::String("Exp".into())),
+                ("version", Tag::Int(19133)),
                 ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                 ("GameType", Tag::Int(1)),
                 (

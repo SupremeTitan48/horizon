@@ -6011,6 +6011,8 @@ impl Renderer {
         for section in self.static_entity_sections.values_mut() {
             section.revision = 0;
         }
+        // The camera's transform was written by commands that never ran.
+        self.static_entity_camera = None;
         self.cloud_mesh.forget();
         self.border_stale = true;
         self.animations.forget();
@@ -12234,19 +12236,13 @@ impl Renderer {
             .filter_map(|section| self.static_entity_sections.get(section))
             .map(|section| section.vertices / 4)
             .sum::<u32>();
-        // A Horizon pack's shadow pass draws every retained section, not only those in view.
-        let max_static_section_quads = if self.native_shadow() {
-            (self.static_entity_sections.values())
-                .map(|section| section.vertices / 4)
-                .max()
-                .unwrap_or(0)
-        } else {
-            (frame.visible_static_block_entity_sections.iter())
-                .filter_map(|section| self.static_entity_sections.get(section))
-                .map(|section| section.vertices / 4)
-                .max()
-                .unwrap_or(0)
-        };
+        let max_static_section_quads = frame
+            .visible_static_block_entity_sections
+            .iter()
+            .filter_map(|section| self.static_entity_sections.get(section))
+            .map(|section| section.vertices / 4)
+            .max()
+            .unwrap_or(0);
         if max_static_section_quads > self.static_entity_index_quads {
             let quads = max_static_section_quads.next_power_of_two();
             let Some(indices) = Self::grown_quad_indices(&self.device, &self.queue, quads) else {
@@ -12260,6 +12256,22 @@ impl Renderer {
             };
             self.static_entity_index_quads = quads;
             self.static_entity_indices = indices;
+        }
+        // A Horizon pack's shadow pass draws every retained section, not only those in view.
+        // Those are extra casters: when the indices can't grow for them, the frame goes on and
+        // the shadow pass leaves out the sections that don't fit.
+        if self.native_shadow() {
+            let max_resident_quads = (self.static_entity_sections.values())
+                .map(|section| section.vertices / 4)
+                .max()
+                .unwrap_or(0);
+            if max_resident_quads > self.static_entity_index_quads {
+                let quads = max_resident_quads.next_power_of_two();
+                if let Some(indices) = Self::grown_quad_indices(&self.device, &self.queue, quads) {
+                    self.static_entity_index_quads = quads;
+                    self.static_entity_indices = indices;
+                }
+            }
         }
         // A Horizon pack's shadow pass places every resident section, in view or not.
         let placed = !frame.visible_static_block_entity_sections.is_empty()
@@ -12922,6 +12934,7 @@ impl Renderer {
                     group: &self.static_entity_group,
                     indices: &self.static_entity_indices,
                     sections: (self.static_entity_sections.values())
+                        .filter(|gpu| gpu.vertices / 4 <= self.static_entity_index_quads)
                         .map(|gpu| external::StaticEntitySection {
                             vertices: &gpu.buffer,
                             origin: &gpu.origin_buffer,

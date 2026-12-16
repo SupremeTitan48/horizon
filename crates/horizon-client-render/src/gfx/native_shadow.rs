@@ -145,6 +145,17 @@ struct HorizonStaticEntity {
         - horizon_static_entity.camera_fraction.xyz;
     return horizon_entity_shadow(camera_relative, uv, layer, color);
 }
+// Prepared model copies (mod block-entity models drawn instanced): corners posed by the copy's
+// camera-relative matrix, as prepared_model.wgsl's `vs_prepared_model`; lit, as it draws them.
+@vertex fn horizon_prepared_model_shadow_vs(@location(0) position: vec4<f32>,
+    @location(1) uv: vec4<f32>, @location(3) flags: vec4<u32>,
+    @location(4) col0: vec4<f32>, @location(5) col1: vec4<f32>,
+    @location(6) col2: vec4<f32>, @location(7) col3: vec4<f32>,
+    @location(11) tint: vec4<f32>) -> HorizonEntityShadowOut {
+    let world = (mat4x4(col0, col1, col2, col3) * vec4(position.xyz, 1.0)).xyz;
+    let color = select(vec4(1.0), tint, flags.x != 0u);
+    return horizon_entity_shadow(world, uv.xy, 0u, color);
+}
 @fragment fn horizon_entity_shadow_fs(in: HorizonEntityShadowOut) {
     let alpha = textureSampleLevel(horizon_atlas, horizon_atlas_sampler, in.uv, 0.0).a;
     if alpha * in.alpha < 0.5 { discard; }
@@ -448,6 +459,8 @@ pub struct NativeShadow {
     pub entity: wgpu::RenderPipeline,
     /// The retained block entities' draw: the entities' group 0, their place's group 1.
     pub static_entity: wgpu::RenderPipeline,
+    /// The prepared model copies' draw: the entities' group 0, the copies' poses per instance.
+    pub prepared: wgpu::RenderPipeline,
     pub group: wgpu::BindGroup,
     /// `[displacement]`'s grid (gfx/displace.rs's shadow list).
     pub displaced: Option<wgpu::RenderPipeline>,
@@ -466,19 +479,33 @@ fn entity_source() -> String {
     )
 }
 
-/// The shadow pass's entity pipelines: the entities' vertices and group 0, the frame at group 3;
-/// with `retained`, the retained block entities' group 1 (their place) and the section origin
-/// each draw's instance gives, as the renderer's `static_entity_pipeline` takes them.
+/// What an entity shadow pipeline draws.
+#[derive(Clone, Copy)]
+enum Caster<'a> {
+    /// The entity stream's vertices.
+    Stream,
+    /// The retained block entities: their group 1 (their place) and the section origin each
+    /// draw's instance gives, as the renderer's `static_entity_pipeline` takes them.
+    Retained(&'a wgpu::BindGroupLayout),
+    /// The prepared model copies: the generation's corners and each copy's pose as an
+    /// instance, as `PreparedModels`' pipeline takes them.
+    Prepared,
+}
+
+/// The shadow pass's entity pipelines: the entities' group 0 (their atlas), the frame at group 3,
+/// and what `caster` adds.
 fn entity_pipeline(
     device: &wgpu::Device,
     module: &wgpu::ShaderModule,
     entities: &wgpu::BindGroupLayout,
-    retained: Option<&wgpu::BindGroupLayout>,
+    caster: Caster<'_>,
     frame_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     let mut groups: [Option<&wgpu::BindGroupLayout>; GROUP as usize + 1] = Default::default();
     groups[0] = Some(entities);
-    groups[1] = retained;
+    if let Caster::Retained(retained) = caster {
+        groups[1] = Some(retained);
+    }
     groups[GROUP as usize] = Some(frame_layout);
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Native shader pack entity shadow"),
@@ -498,9 +525,13 @@ fn entity_pipeline(
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &origin,
     });
-    let (entry, buffers) = match retained {
-        None => ("horizon_entity_shadow_vs", vec![vertices]),
-        Some(_) => ("horizon_static_entity_shadow_vs", vec![vertices, origins]),
+    let (entry, buffers) = match caster {
+        Caster::Stream => ("horizon_entity_shadow_vs", vec![vertices]),
+        Caster::Retained(_) => ("horizon_static_entity_shadow_vs", vec![vertices, origins]),
+        Caster::Prepared => (
+            "horizon_prepared_model_shadow_vs",
+            super::prepared_model::buffer_layouts().map(Some).to_vec(),
+        ),
     };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Native shader pack entity shadow"),
@@ -644,7 +675,7 @@ impl NativeShadow {
                 ("horizon_displace_steps", f64::from(u8::from(g.steps))),
             ]);
         }
-        let (solid, flat, translucent, flat_translucent, (entity, static_entity), displaced, group) =
+        let (solid, flat, translucent, flat_translucent, casters, displaced, group) =
             super::native_pack::checked(device, || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("Native shader pack shadow"),
@@ -826,14 +857,12 @@ impl NativeShadow {
                     label: Some("Native shader pack entity shadow"),
                     source: wgpu::ShaderSource::Wgsl(entity_source().into()),
                 });
-                let entity = entity_pipeline(device, &module, shape.entities, None, &frame_layout);
-                let static_entity = entity_pipeline(
-                    device,
-                    &module,
-                    shape.entities,
-                    Some(shape.retained_entities),
-                    &frame_layout,
-                );
+                let caster = |caster| {
+                    entity_pipeline(device, &module, shape.entities, caster, &frame_layout)
+                };
+                let entity = caster(Caster::Stream);
+                let static_entity = caster(Caster::Retained(shape.retained_entities));
+                let prepared = caster(Caster::Prepared);
                 // The grid's corners come from its group 1, not from vertex buffers.
                 let displaced = grid.as_ref().map(|g| {
                     pipeline_with(
@@ -848,12 +877,13 @@ impl NativeShadow {
                     flat,
                     translucent,
                     flat_translucent,
-                    (entity, static_entity),
+                    (entity, static_entity, prepared),
                     displaced,
                     group,
                 )
             })
             .map_err(|e| format!("shadow pass: {e}"))?;
+        let (entity, static_entity, prepared) = casters;
         Ok(Self {
             solid,
             flat,
@@ -861,6 +891,7 @@ impl NativeShadow {
             flat_translucent,
             entity,
             static_entity,
+            prepared,
             group,
             displaced,
             moving: vertex.is_some(),
@@ -953,7 +984,8 @@ impl super::native_pack::NativePack {
         let (quads, shadow_only) = (lists.entity_quads, lists.shadow_only_quads);
         let retained = &lists.static_entities;
         let retained_quads = retained.sections.iter().map(|s| s.quads).sum::<u32>();
-        if quads > 0 || shadow_only > 0 || retained_quads > 0 {
+        let prepared = lists.prepared.as_ref().filter(|p| !p.runs.is_empty());
+        if quads > 0 || shadow_only > 0 || retained_quads > 0 || prepared.is_some() {
             let mut pass = map.begin_entities(encoder, "Native shader pack entity shadow");
             pass.set_bind_group(0, lists.entity_group, &[]);
             pass.set_bind_group(GROUP, &shadow.group, &[]);
@@ -976,6 +1008,17 @@ impl super::native_pack::NativePack {
                     pass.set_vertex_buffer(0, section.vertices.slice(..));
                     pass.set_vertex_buffer(1, section.origin.slice(..));
                     pass.draw_indexed(0..section.quads * 6, 0, 0..1);
+                }
+            }
+            // The prepared model copies, one instanced draw per run, as the world pass draws
+            // them. Depth alone: the stream order the world pass keeps doesn't matter here.
+            if let Some(prepared) = prepared {
+                pass.set_pipeline(&shadow.prepared);
+                pass.set_vertex_buffer(0, prepared.vertices.slice(..));
+                pass.set_vertex_buffer(1, prepared.instances.slice(..));
+                pass.set_index_buffer(prepared.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for run in &prepared.runs {
+                    pass.draw_indexed(run.indices.clone(), 0, run.instances.clone());
                 }
             }
         }

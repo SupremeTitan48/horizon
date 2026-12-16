@@ -12929,6 +12929,23 @@ impl Renderer {
                         })
                         .collect(),
                 },
+                // The staged prepared copies, as the world pass draws them. The pose is
+                // camera-relative like the entity stream's corners.
+                prepared: (self.prepared_models.as_ref())
+                    .filter(|_| !self.prepared_draws.is_empty())
+                    .map(|models| {
+                        let (vertices, indices) = models.buffers();
+                        external::PreparedLists {
+                            vertices,
+                            indices,
+                            instances: &self.prepared_instance_buffer,
+                            runs: prepared_model::instanced_runs(
+                                models,
+                                &self.prepared_draws,
+                                &self.prepared_ranges,
+                            ),
+                        }
+                    }),
             });
             native.draw_shadow(external::ShadowDraws {
                 device: &self.device,

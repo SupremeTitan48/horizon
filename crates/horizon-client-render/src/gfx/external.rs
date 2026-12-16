@@ -354,6 +354,26 @@ pub struct ShadowLists<'a> {
     /// The retained block entities' sections (the block-entity GPU cache), which draw apart
     /// from `entity_vertices`.
     pub static_entities: StaticEntityLists<'a>,
+    /// The prepared models' instanced copies (`Renderer::stage_prepared_draws`), which also draw
+    /// apart from `entity_vertices`. None while no copy is staged.
+    pub prepared: Option<PreparedLists<'a>>,
+}
+
+/// The frame's prepared model copies, as the world pass draws them (`prepared_model::draw_run`):
+/// the generation's geometry, the copies' poses and one draw per run.
+pub struct PreparedLists<'a> {
+    pub vertices: &'a wgpu::Buffer,
+    pub indices: &'a wgpu::Buffer,
+    /// `PreparedModelInstance`s.
+    pub instances: &'a wgpu::Buffer,
+    pub runs: Vec<PreparedRun>,
+}
+
+/// One run of copies of a slot: its index range and its instances.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedRun {
+    pub indices: std::ops::Range<u32>,
+    pub instances: std::ops::Range<u32>,
 }
 
 /// The retained block entities' sections, as the renderer draws them for the camera

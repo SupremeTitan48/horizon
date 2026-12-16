@@ -319,6 +319,8 @@ An overlay showing what each pass draws (F3 already shows what each costs).
 
 ## Changelog
 
+- 2026-12-16: API 0.2 (fix): block-entity models that native mods draw as instanced copies cast into a pack's
+  `shadow_map` too, like the same models baked into the entity stream (#24933). No WGSL name changes.
 - 2026-12-16: API 0.2 (fix): block entities kept on the GPU (chests, signs, banners, shulker boxes and the
   other cached ones) cast into a pack's `shadow_map` like the rest of the entities, in view or not (#24899, step 5 of #14583).
   No WGSL name changes.

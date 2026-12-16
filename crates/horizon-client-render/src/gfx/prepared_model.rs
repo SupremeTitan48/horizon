@@ -239,6 +239,40 @@ pub fn draw_ordered<'a>(
     pass.set_index_buffer(entities.indices.slice(..), wgpu::IndexFormat::Uint32);
 }
 
+/// Every instanced run of `ranges` as an index range and an instance range, in stream order.
+/// A run whose slot has no geometry in `models`' generation is left out, as `draw_ordered`
+/// leaves it out.
+pub fn instanced_runs(
+    models: &PreparedModels,
+    draws: &[PreparedModelDraw],
+    ranges: &[OrderedSpan],
+) -> Vec<super::external::PreparedRun> {
+    runs_from(
+        |generation, slot| models.indices(generation, slot),
+        draws,
+        ranges,
+    )
+}
+
+fn runs_from(
+    indices: impl Fn(u64, u32) -> Result<(u32, u32)>,
+    draws: &[PreparedModelDraw],
+    ranges: &[OrderedSpan],
+) -> Vec<super::external::PreparedRun> {
+    ranges
+        .iter()
+        .filter_map(|span| {
+            let run = span.run.filter(|run| run.count > 0)?;
+            let draw = draws.get(run.first as usize)?;
+            let (first, count) = indices(draw.generation, draw.slot).ok()?;
+            Some(super::external::PreparedRun {
+                indices: first..first + count,
+                instances: run.first..run.first.saturating_add(run.count),
+            })
+        })
+        .collect()
+}
+
 /// Camera-relative pose: subtract in f64, then convert the translation to f32.
 pub fn camera_matrix(local: Mat4, origin: DVec3, camera: DVec3) -> Mat4 {
     let delta = origin - camera;
@@ -256,6 +290,22 @@ const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array!
     4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4,
     8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32x4, 12 => Uint32
 ];
+
+/// The corner and instance buffer layouts of a prepared draw (slots 0 and 1).
+pub fn buffer_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
+    [
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<PreparedModelVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &VERTEX_ATTRIBUTES,
+        },
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<PreparedModelInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &INSTANCE_ATTRIBUTES,
+        },
+    ]
+}
 
 /// The generation's prepared geometry and the instanced entity pipelines that draw it.
 pub struct PreparedModels {
@@ -282,6 +332,11 @@ impl PreparedModels {
             .copied()
             .flatten()
             .ok_or_else(|| "prepared model slot has no geometry".into())
+    }
+
+    /// The generation's geometry: its vertices and quad indices.
+    pub fn buffers(&self) -> (&wgpu::Buffer, &wgpu::Buffer) {
+        (&self.vertices, &self.indices)
     }
 
     pub fn create(
@@ -343,18 +398,7 @@ impl PreparedModels {
             bind_group_layouts: &[Some(bindings)],
             immediate_size: 0,
         });
-        let buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<PreparedModelVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &VERTEX_ATTRIBUTES,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<PreparedModelInstance>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &INSTANCE_ATTRIBUTES,
-            }),
-        ];
+        let buffers = buffer_layouts().map(Some);
         let kept = reuse.on(device);
         let make = |label, blend, depth_write, bias, fragment, write_mask| {
             entity_pipeline_factory(&kept, &layout, &layout, &shader, &buffers, format, false)(
@@ -693,6 +737,45 @@ mod tests {
         assert_eq!(
             ranges,
             vec![cpu(0, 4), run(4, 0, 1), cpu(4, 8), run(8, 1, 1), cpu(8, 16)]
+        );
+    }
+
+    #[test]
+    fn the_shadow_pass_gets_every_run_the_world_pass_draws() {
+        use crate::gfx::external::PreparedRun;
+        // Slot 1's copies at two cuts, slot 2's between them, and a slot with no geometry.
+        let draws = [
+            draw_at(1, 0, 0),
+            draw_at(1, 0, 0),
+            draw_at(2, 0, 4),
+            draw_at(9, 0, 4),
+            draw_at(1, 0, 8),
+        ];
+        let mut ranges = Vec::new();
+        fill_instance_ranges(12, &draws, &[0, 0, 4, 4, 8], 0, &mut ranges);
+        let slots = |generation: u64, slot: u32| -> Result<(u32, u32)> {
+            match (generation, slot) {
+                (0, 1) => Ok((0, 36)),
+                (0, 2) => Ok((36, 12)),
+                _ => Err("no geometry".into()),
+            }
+        };
+        assert_eq!(
+            runs_from(slots, &draws, &ranges),
+            vec![
+                PreparedRun {
+                    indices: 0..36,
+                    instances: 0..2
+                },
+                PreparedRun {
+                    indices: 36..48,
+                    instances: 2..3
+                },
+                PreparedRun {
+                    indices: 0..36,
+                    instances: 4..5
+                },
+            ]
         );
     }
 

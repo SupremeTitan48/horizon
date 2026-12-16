@@ -12234,13 +12234,19 @@ impl Renderer {
             .filter_map(|section| self.static_entity_sections.get(section))
             .map(|section| section.vertices / 4)
             .sum::<u32>();
-        let max_static_section_quads = frame
-            .visible_static_block_entity_sections
-            .iter()
-            .filter_map(|section| self.static_entity_sections.get(section))
-            .map(|section| section.vertices / 4)
-            .max()
-            .unwrap_or(0);
+        // A Horizon pack's shadow pass draws every retained section, not only those in view.
+        let max_static_section_quads = if self.native_shadow() {
+            (self.static_entity_sections.values())
+                .map(|section| section.vertices / 4)
+                .max()
+                .unwrap_or(0)
+        } else {
+            (frame.visible_static_block_entity_sections.iter())
+                .filter_map(|section| self.static_entity_sections.get(section))
+                .map(|section| section.vertices / 4)
+                .max()
+                .unwrap_or(0)
+        };
         if max_static_section_quads > self.static_entity_index_quads {
             let quads = max_static_section_quads.next_power_of_two();
             let Some(indices) = Self::grown_quad_indices(&self.device, &self.queue, quads) else {
@@ -12255,9 +12261,10 @@ impl Renderer {
             self.static_entity_index_quads = quads;
             self.static_entity_indices = indices;
         }
-        if !frame.visible_static_block_entity_sections.is_empty()
-            && self.static_entity_camera != Some(frame.camera)
-        {
+        // A Horizon pack's shadow pass places every resident section, in view or not.
+        let placed = !frame.visible_static_block_entity_sections.is_empty()
+            || (self.native_shadow() && !self.static_entity_sections.is_empty());
+        if placed && self.static_entity_camera != Some(frame.camera) {
             let camera_floor = [
                 frame.camera.x.floor() as i32,
                 frame.camera.y.floor() as i32,
@@ -12909,6 +12916,19 @@ impl Renderer {
                 entity_quads,
                 shadow_only_quads,
                 outline_base,
+                // Every retained block-entity section, in view or not: the light sees past the
+                // camera's frustum, and sections that aren't resident hold nothing to cast.
+                static_entities: external::StaticEntityLists {
+                    group: &self.static_entity_group,
+                    indices: &self.static_entity_indices,
+                    sections: (self.static_entity_sections.values())
+                        .map(|gpu| external::StaticEntitySection {
+                            vertices: &gpu.buffer,
+                            origin: &gpu.origin_buffer,
+                            quads: gpu.vertices / 4,
+                        })
+                        .collect(),
+                },
             });
             native.draw_shadow(external::ShadowDraws {
                 device: &self.device,

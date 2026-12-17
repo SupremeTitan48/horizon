@@ -405,6 +405,22 @@ fn solid_parts(split: bool, pack: bool, fading: bool, tile: bool) -> &'static [(
     }
 }
 
+/// Where Metal's opaque pass ends and its cutout pass starts in phase 1's draws, for the game's
+/// own passes. Lists laid out for a split pack (`pack_split`) put a fading section's opaque
+/// quads in the first group, which the opaque pass clips: both passes then take all of phase 1.
+fn metal_solid_bounds(
+    pack_split: bool,
+    opaque_end: usize,
+    cutout_start: usize,
+    phase1_draws: u32,
+) -> (u32, u32) {
+    if pack_split {
+        (phase1_draws, 0)
+    } else {
+        (opaque_end as u32, cutout_start as u32)
+    }
+}
+
 /// Whether the adapter is one of Apple's tiled GPUs: the only ones where a
 /// discard costs hidden-surface removal enough to split solid terrain into
 /// opaque and cutout passes. Metal is just the API on a Mac — Intel and AMD
@@ -13221,8 +13237,14 @@ impl Renderer {
                 None => {
                     // Without a native material, on Metal, the opaque pass, then the
                     // cutout one (terrain.wgsl's `opaque_quad`), each over phase 1's
-                    // and phase 2's lists with quads for it.
-                    let (opaque, cutout) = (opaque_end as u32, cutout_start as u32);
+                    // and phase 2's lists with quads for it. Lists laid out for a split
+                    // pack (`pack_split`) reach here when its flat tables found no room
+                    // (`Flat::prepare`): their groups go by part alone, so a fading section's
+                    // opaque quads sit in the first one, which the opaque pass would clip. Both
+                    // passes then go over all of phase 1 (a pack frame has no phase 2): the
+                    // two shaders keep complementary quads, so each still draws once.
+                    let (opaque, cutout) =
+                        metal_solid_bounds(pack_split, opaque_end, cutout_start, phase1_draws);
                     type Draws = std::ops::Range<u32>;
                     let passes: &[(&wgpu::RenderPipeline, Draws, Draws)] = match material {
                         None if split_solid => &[
